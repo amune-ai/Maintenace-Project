@@ -121,6 +121,14 @@ function submitForm(formData) {
   var ss = SpreadsheetApp.openById(SHEET_ID);
   var dataSheet = ss.getSheetByName('Data');
 
+  // One submit at a time: reading the last Response Number and writing the new
+  // row must not interleave, or two requests get the same number.
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) {
+    throw new Error('The system is busy, please try again in a moment. Nothing was saved.');
+  }
+  try {
+
     var region = (formData.region || '').toString().trim();
     var regionShort = '';
 
@@ -244,9 +252,6 @@ function submitForm(formData) {
     return;
   }
 
-  var lastRowTarget = targetSheet.getLastRow();
-  var nextRow = lastRowTarget + 1;
-
   var valuesToWrite = [
     '',
     '',
@@ -257,7 +262,12 @@ function submitForm(formData) {
     timestamp
   ];
 
-  targetSheet.getRange(nextRow, 1, 1, valuesToWrite.length).setValues([valuesToWrite]);
+  // appendRow is atomic, so it can't overwrite a row another app appends at the same moment.
+  targetSheet.appendRow(valuesToWrite);
+  SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
 
     let notiTimestamp = new Date();
     let notiSheetHRAdmin = ss.getSheetByName('Notification HRAdmin');
