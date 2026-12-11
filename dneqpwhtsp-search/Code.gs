@@ -117,7 +117,69 @@ function getData() {
   };
 }
 
+// ===== Submission guards (same approach as ID 2027's saveOnce_) =====
+// 1. Missing fields: nothing is saved unless every required field is filled.
+// 2. Same request: the same device + malfunction already reported (by anyone) and not Fixed yet is not saved again.
+// 3. Duplicate numbers: numbering + check + writes run under one script lock.
+
+// Supplier may be empty: some devices have none on record (then no email / WhatsApp is sent).
+var REQUIRED_FIELDS = [
+  ['region', 'Region'], ['clinic', 'Clinic'], ['room', 'Room'], ['name', 'Name'],
+  ['manufacturer', 'Manufacturer'], ['model', 'Model'], ['serial', 'Serial'],
+  ['reporterName', 'Reporter Name'], ['phone', 'Phone Number'], ['additionalField', 'Malfunction']
+];
+
+function missingFields_(f) {
+  var miss = REQUIRED_FIELDS.filter(function (p) { return String(f[p[0]] == null ? '' : f[p[0]]).trim() === ''; })
+                            .map(function (p) { return p[1]; });
+  if (miss.indexOf('Phone Number') < 0 && !/^\d{8}$/.test(String(f.phone).trim())) miss.push('Phone Number (8 digits)');
+  return miss;
+}
+
+// Compare like a person would: spaces and capitals don't matter, "0123" == "123".
+function sameValue_(v) {
+  var s = String(v == null ? '' : v).trim().toLowerCase();
+  return /^-?\d+(\.\d+)?$/.test(s) ? String(Number(s)) : s;
+}
+
+// Data columns (0-based) that make two reports "the same request": C Region, D Clinic, E Room, I Serial, M Malfunction.
+var SAME_REQUEST_COLS = [2, 3, 4, 8, 12];
+
+// rows = Data A..N from row 2. Returns the Response Number of an earlier report of the same device + malfunction
+// that is not Fixed yet, else ''. Fixed = the region tab (e.g. 'Capital') col AF says 'Fixed' for that ticket Code (col N).
+function openSameRequest_(ss, rows, f) {
+  var want = [f.region, f.clinic, f.room, f.serial, f.additionalField].map(sameValue_);
+  var hits = rows.filter(function (r) {
+    return SAME_REQUEST_COLS.every(function (c, i) { return sameValue_(r[c]) === want[i]; });
+  });
+  if (!hits.length) return '';
+
+  var tab = ss.getSheetByName(SHEET_MAP[String(f.region).trim()] || '');
+  if (!tab) { // can't tell whether it was fixed: don't block a real report
+    Logger.log('openSameRequest_: no region tab for ' + f.region);
+    return '';
+  }
+  var fixed = {};
+  var last = tab.getLastRow();
+  if (last >= 3) {
+    // N (14) .. AF (32) in one read: index 0 = ticket Code, index 18 = Technician Status
+    tab.getRange(3, 14, last - 2, 19).getValues().forEach(function (r) {
+      if (String(r[18]).trim() === 'Fixed') fixed[String(r[0]).trim()] = true;
+    });
+  }
+  // ponytail: a report whose Code isn't in the region tab yet counts as open (it was just sent);
+  // if old rows are ever archived out of the region tabs, treat "not found" as fixed instead.
+  for (var i = hits.length - 1; i >= 0; i--) {
+    if (!fixed[String(hits[i][13]).trim()]) return String(hits[i][0]);
+  }
+  return '';
+}
+
+// Returns 'Success', 'MISSING_FIELDS:<names>' or 'DUPLICATE:<earlier Response Number>' (nothing saved for the last two).
 function submitForm(formData) {
+  var missing = missingFields_(formData);
+  if (missing.length) return 'MISSING_FIELDS:' + missing.join(', ');
+
   var ss = SpreadsheetApp.openById(SHEET_ID);
   var dataSheet = ss.getSheetByName('Data');
 
@@ -144,15 +206,18 @@ function submitForm(formData) {
 
     var lastRow = dataSheet.getLastRow();
     var sequence = 10001;
+    // One read of A..N serves both the same-request check and the numbering.
+    var rows = lastRow >= 2 ? dataSheet.getRange(2, 1, lastRow - 1, 14).getValues() : [];
 
-    if (lastRow >= 2) {
-      var responseNumbers = dataSheet.getRange("A2:A" + lastRow).getValues();
-      var regions = dataSheet.getRange("C2:C" + lastRow).getValues();
+    var earlier = openSameRequest_(ss, rows, formData);
+    if (earlier) return 'DUPLICATE:' + earlier; // nothing written, no email / WhatsApp
+
+    if (rows.length) {
       var maxSequence = 10000;
 
-      for (var i = 0; i < responseNumbers.length; i++) {
-        var respNum = responseNumbers[i][0] ? responseNumbers[i][0].toString().trim() : '';
-        var reg = regions[i][0] ? regions[i][0].toString().trim() : '';
+      for (var i = 0; i < rows.length; i++) {
+        var respNum = rows[i][0] ? rows[i][0].toString().trim() : '';
+        var reg = rows[i][2] ? rows[i][2].toString().trim() : '';
 
         if (reg === region && respNum.startsWith('#')) {
           var numPart = respNum.substring(1, respNum.length - regionShort.length);

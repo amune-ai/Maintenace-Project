@@ -224,8 +224,19 @@
         };
 
         google.script.run
-            .withSuccessHandler(() => {
-                Swal.fire('Success', 'Form submitted successfully!', 'success');
+            .withSuccessHandler(r => {
+                // Server refused: a required field is empty. Nothing saved; keep the form so it can be completed.
+                if (typeof r === 'string' && r.indexOf('MISSING_FIELDS:') === 0) {
+                    Swal.fire({ icon: 'warning', title: 'Not saved', text: 'Please fill: ' + r.slice(15) + '. Nothing was saved.' });
+                    return;
+                }
+                // Same device + malfunction already reported and not fixed yet: not an error, nothing was sent twice.
+                if (typeof r === 'string' && r.indexOf('DUPLICATE:') === 0) {
+                    Swal.fire({ icon: 'success', title: 'Already submitted ✓',
+                        text: 'This malfunction for this device was already reported (Request ' + r.slice(10) + ') and is not fixed yet. Nothing was sent twice.' });
+                } else {
+                    Swal.fire('Success', 'Form submitted successfully!', 'success');
+                }
                 document.getElementById('myForm').reset();
                 handleChange(0);
                 document.getElementById('serialDiv').classList.add('d-none');
