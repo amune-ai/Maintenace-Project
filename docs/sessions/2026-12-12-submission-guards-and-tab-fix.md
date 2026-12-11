@@ -45,6 +45,12 @@ Found in `/home/amune/ID 2027`: one shared helper `saveOnce_` (commits c9173d9, 
 
 ---
 
+## 3. Skill backup in the repo
+- Copied `~/.claude/skills/safe-sheet-submissions/` to `docs/skills/safe-sheet-submissions/` (commit 6e886c5).
+- Claude Code still loads the skill from `~/.claude/skills/`; the repo copy is a backup and doesn't update by itself.
+
+---
+
 ## Still open
 - dneqpwhtsp-search guards: deploy after the AF check (then clasp push + owner redeploy).
 - Missing region `Submited` tab still makes dneqpwhtsp-search return "success" after writing only `Data`.
