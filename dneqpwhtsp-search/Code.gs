@@ -97,24 +97,74 @@ function doGet() {
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
-function getData() {
-  var ss = SpreadsheetApp.openById(SHEET_ID2);
-  var sheet = ss.getSheetByName('Dependent Dropdown3');
+// ===== Fast page load =====
+// Before (diagnoseLoadSpeed, 2026-12-13): EVERY visit opened the dropdown file (4.6 s), read all ~27,650 device rows
+// (4 s) plus column L for 3 malfunctions (2 s), and sent 2.5 MB to the browser: 7-8 s server + the download.
+// Now the list is read once into CacheService, split by region, and refreshed every 15 min by a trigger
+// (setupDeviceCacheTrigger). The page gets region names + malfunctions first, then one region's devices when chosen.
+var DD_TTL = 21600;   // 6 h, the CacheService maximum; the trigger refreshes long before that
+var DD_CHUNK = 30000; // chars per cache value: the 100 KB limit is in bytes, and a character can take up to 3
 
-  var rangeMain = sheet.getRange('A2:H' + sheet.getLastRow());
-  var valuesMain = rangeMain.getDisplayValues().filter(row => row.some(cell => cell !== ''));
+// Reads Dependent Dropdown3 once (A..L in ONE read) and stores it per region. Returns what it stored.
+function buildDeviceCache_() {
+  var sh = SpreadsheetApp.openById(SHEET_ID2).getSheetByName('Dependent Dropdown3');
+  var last = sh.getLastRow();
+  var all = last >= 2 ? sh.getRange(2, 1, last - 1, 12).getDisplayValues() : [];
+  var byRegion = {}, malfunctions = {};
+  all.forEach(function (r) {
+    if (r[0] !== '') (byRegion[r[0]] = byRegion[r[0]] || []).push(r.slice(0, 8)); // A Region .. H Supplier
+    if (r[11] !== '') malfunctions[r[11]] = true;                                    // L Malfunction
+  });
 
-  var rangeAdditional = sheet.getRange('L2:L' + sheet.getLastRow());
-  var valuesAdditional = rangeAdditional.getValues()
-    .flat()
-    .filter(val => val !== '')
-    .sort();
-  var uniqueAdditionalOptions = [...new Set(valuesAdditional)];
+  var v = String(Date.now()), puts = {}, chunks = {};
+  Object.keys(byRegion).forEach(function (region, i) {
+    var json = JSON.stringify(byRegion[region]), n = Math.max(1, Math.ceil(json.length / DD_CHUNK));
+    for (var k = 0; k < n; k++) puts['dd_' + v + '_' + i + '_' + k] = json.substr(k * DD_CHUNK, DD_CHUNK);
+    chunks[region] = [i, n];
+  });
+  var index = { v: v, chunks: chunks, regions: Object.keys(byRegion).sort(), additionalOptions: Object.keys(malfunctions).sort() };
+  var cache = CacheService.getScriptCache();
+  cache.putAll(puts, DD_TTL);
+  cache.put('dd_index', JSON.stringify(index), DD_TTL); // written last: a reader never sees half a set
+  return { index: index, byRegion: byRegion };
+}
 
-  return {
-    data: valuesMain,
-    additionalOptions: uniqueAdditionalOptions
-  };
+// Page load: region names + malfunctions only (a few KB).
+function getInitData() {
+  var idx = CacheService.getScriptCache().get('dd_index');
+  var index = idx ? JSON.parse(idx) : buildDeviceCache_().index;
+  return { regions: index.regions, additionalOptions: index.additionalOptions };
+}
+
+// One region's rows [Region, Clinic, Room, Name, Manufacturer, Model, Serial, Supplier], when it is chosen.
+function getRegionData(region) {
+  var cache = CacheService.getScriptCache();
+  var idx = cache.get('dd_index');
+  if (idx) {
+    var index = JSON.parse(idx), c = index.chunks[region];
+    if (!c) return [];
+    var keys = [];
+    for (var k = 0; k < c[1]; k++) keys.push('dd_' + index.v + '_' + c[0] + '_' + k);
+    var got = cache.getAll(keys);
+    if (keys.every(function (key) { return got[key] != null; })) {
+      return JSON.parse(keys.map(function (key) { return got[key]; }).join(''));
+    }
+  }
+  // ponytail: cache expired/evicted -> this visitor rebuilds it (one slow load); a lock would stop parallel
+  // rebuilds if many visitors ever hit an empty cache at the same moment.
+  return buildDeviceCache_().byRegion[region] || [];
+}
+
+// Run by the time trigger; also run it by hand to show a device-list change right away.
+function refreshDeviceCache() { buildDeviceCache_(); }
+
+// Run ONCE in the Apps Script editor (as the owner): refresh the device list every 15 minutes.
+function setupDeviceCacheTrigger() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'refreshDeviceCache') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('refreshDeviceCache').timeBased().everyMinutes(15).create();
+  buildDeviceCache_();
 }
 
 // ===== Submission guards (same approach as ID 2027's saveOnce_) =====

@@ -181,15 +181,41 @@
         }
     }
 
+    // Devices are loaded one region at a time (the whole list was 2.5 MB). `data` holds the chosen region's rows.
+    let loadedRegion = null;
+    function onRegionChange() {
+        const region = document.getElementById('region').value;
+        if (region === loadedRegion) return handleChange(1); // 'change' and 'input' both fire: load once
+        loadedRegion = region;
+        data = [];
+        handleChange(1); // clears the dependent dropdowns
+        if (!region) return;
+        const clinic = document.getElementById('clinic');
+        clinic.innerHTML = '<option value="">Loading clinics…</option>';
+        google.script.run
+            .withSuccessHandler(rows => {
+                if (document.getElementById('region').value !== region) return; // region changed meanwhile
+                data = rows || [];
+                handleChange(1);
+            })
+            .withFailureHandler(err => {
+                loadedRegion = null; // choosing the region again retries
+                clinic.innerHTML = '<option value="">Select Clinic</option>';
+                Swal.fire('Error', 'Failed to load devices: ' + (err.message || 'Unknown'), 'error');
+            })
+            .getRegionData(region);
+    }
+
     // Attach both 'change' and 'input' for better mobile compatibility
     function attachEvents() {
         const selects = ['region', 'clinic', 'room', 'name', 'manufacturer', 'model'];
         selects.forEach((id, index) => {
             const el = document.getElementById(id);
             if (el) {
+                const onChange = index === 0 ? onRegionChange : () => handleChange(index + 1);
                 // Use both events for more reliability on mobile
-                el.addEventListener('change', () => handleChange(index + 1));
-                el.addEventListener('input', () => handleChange(index + 1));
+                el.addEventListener('change', onChange);
+                el.addEventListener('input', onChange);
             }
         });
     }
@@ -256,12 +282,11 @@
         didOpen: () => Swal.showLoading()
     });
 
-    google.script.run.withSuccessHandler(function(fetchedData) {
-        data = fetchedData.data || [];
-        additionalOptions = fetchedData.additionalOptions || [];
+    // Page load: region names + malfunctions only; a region's devices load when it is chosen.
+    google.script.run.withSuccessHandler(function(init) {
+        additionalOptions = init.additionalOptions || [];
 
-        const regions = getUniqueValues(0, []);
-        populateDropdown('region', regions);
+        populateDropdown('region', init.regions || []);
         populateDropdown('additionalField', additionalOptions);
 
         // Enable region after data loaded
@@ -281,7 +306,7 @@
 
     }).withFailureHandler(err => {
         Swal.fire('Error', 'Failed to load data: ' + (err.message || 'Unknown'), 'error');
-    }).getData();
+    }).getInitData();
 </script>
 </body>
 </html>
