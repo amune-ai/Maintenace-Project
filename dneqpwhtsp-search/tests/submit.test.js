@@ -26,10 +26,17 @@ const dataRows = () => tabs.Data.length - 1;
 // the region tab mirrors a saved request (its Code in N) with a Technician Status in AF
 const mirror = (code, status) => { const r = Array(32).fill(''); r[13] = code; r[31] = status; tabs.Capital.push(r); };
 
-// 1. Missing fields: refused before anything is read or written; Supplier may be empty
-assert.strictEqual(submit(form({ serial: ' ', reporterName: '' })), 'MISSING_FIELDS:Serial, Reporter Name');
+// 1. Missing fields: only what the user fills is required; refused before anything is read or written
+assert.strictEqual(submit(form({ reporterName: '', additionalField: ' ' })), 'MISSING_FIELDS:Reporter Name, Malfunction');
+assert.strictEqual(submit(form({ region: '' })), 'MISSING_FIELDS:Region');
 assert.strictEqual(submit(form({ phone: '1234' })), 'MISSING_FIELDS:Phone Number (8 digits)');
 assert.strictEqual(dataRows(), 0); assert.strictEqual(locks, 0);
+
+// device details missing in the device database are still saved (empty)
+assert.strictEqual(submit(form({ clinic: '', room: '', name: '', manufacturer: '', model: '', serial: '', supplier: '', additionalField: 'Other' })), 'Success');
+assert.strictEqual(dataRows(), 1);
+assert.deepStrictEqual([...tabs.Data[1].slice(3, 10)], ['', '', '', '', '', '', '']);
+tabs.Data.pop(); tabs.CapitalSubmited.pop(); // keep the rest of the test's numbering as before
 
 // a complete report is saved
 assert.strictEqual(submit(form()), 'Success');
@@ -55,6 +62,13 @@ assert.strictEqual(submit(form()), 'Success');
 assert.strictEqual(dataRows(), 4);
 // ...and that new report blocks the next re-send
 assert.strictEqual(submit(form()), 'DUPLICATE:#10004Cap');
+
+// devices with NO serial: told apart by Name / Manufacturer / Model
+const noSerial = o => form(Object.assign({ room: 'Room 9', serial: '', name: 'Chair' }, o));
+assert.strictEqual(submit(noSerial()), 'Success');
+assert.strictEqual(submit(noSerial({ name: 'Light' })), 'Success');             // other device, same room
+assert.strictEqual(submit(noSerial({ model: 'X2' })), 'Success');               // same name, other model
+assert.match(submit(noSerial({ name: ' chair ' })), /^DUPLICATE:/);              // the same device again
 
 // region with no region tab: can't tell if fixed -> not blocked
 assert.strictEqual(submit(form({ region: 'Hawally' })), undefined); // (no HawallySubmited in this fake sheet)

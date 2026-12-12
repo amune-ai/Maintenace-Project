@@ -168,15 +168,14 @@ function setupDeviceCacheTrigger() {
 }
 
 // ===== Submission guards (same approach as ID 2027's saveOnce_) =====
-// 1. Missing fields: nothing is saved unless every required field is filled.
+// 1. Missing fields: nothing is saved unless the fields the USER fills are filled.
 // 2. Same request: the same device + malfunction already reported (by anyone) and not Fixed yet is not saved again.
 // 3. Duplicate numbers: numbering + check + writes run under one script lock.
 
-// Supplier may be empty: some devices have none on record (then no email / WhatsApp is sent).
+// Only what the user chooses/types is required (owner's rule, 2026-12-13). Device details that come from the
+// device database (Clinic, Room, Name, Manufacturer, Model, Serial, Supplier) are saved even when empty there.
 var REQUIRED_FIELDS = [
-  ['region', 'Region'], ['clinic', 'Clinic'], ['room', 'Room'], ['name', 'Name'],
-  ['manufacturer', 'Manufacturer'], ['model', 'Model'], ['serial', 'Serial'],
-  ['reporterName', 'Reporter Name'], ['phone', 'Phone Number'], ['additionalField', 'Malfunction']
+  ['region', 'Region'], ['reporterName', 'Reporter Name'], ['phone', 'Phone Number'], ['additionalField', 'Malfunction']
 ];
 
 function missingFields_(f) {
@@ -192,13 +191,14 @@ function sameValue_(v) {
   return /^-?\d+(\.\d+)?$/.test(s) ? String(Number(s)) : s;
 }
 
-// Data columns (0-based) that make two reports "the same request": C Region, D Clinic, E Room, I Serial, M Malfunction.
-var SAME_REQUEST_COLS = [2, 3, 4, 8, 12];
+// Data columns (0-based) that make two reports "the same request": C Region, D Clinic, E Room, F Name,
+// G Manufacturer, H Model, I Serial, M Malfunction. Name/Manufacturer/Model tell devices apart when Serial is empty.
+var SAME_REQUEST_COLS = [2, 3, 4, 5, 6, 7, 8, 12];
 
 // rows = Data A..N from row 2. Returns the Response Number of an earlier report of the same device + malfunction
 // that is not Fixed yet, else ''. Fixed = the region tab (e.g. 'Capital') col AF says 'Fixed' for that ticket Code (col N).
 function openSameRequest_(ss, rows, f) {
-  var want = [f.region, f.clinic, f.room, f.serial, f.additionalField].map(sameValue_);
+  var want = [f.region, f.clinic, f.room, f.name, f.manufacturer, f.model, f.serial, f.additionalField].map(sameValue_);
   var hits = rows.filter(function (r) {
     return SAME_REQUEST_COLS.every(function (c, i) { return sameValue_(r[c]) === want[i]; });
   });

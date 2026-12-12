@@ -48,6 +48,31 @@ would queue / fail with 1000+ users.
 
 ---
 
+## 2. Web app / sheet URL list
+Listed all 7 apps (not 5): 6 use the main spreadsheet `1QGFrQHb…UMY8I`; dneqpwhtsp-search also reads
+`1e4J3f8T…_m9q0` (Dependent Dropdown3); team-leader is bound to its own spreadsheet (check in its editor).
+Production versions at the time: dneqpwhtsp @4, companies @7, hr-admin @7, super-admin @9, team-leader @12,
+technician @8, dashboard @18.
+
+---
+
+## 3. dneqpwhtsp-search submission guards — two rule changes (still NOT deployed)
+
+### Missing fields: only what the user fills is required
+- **Required:** Region, Reporter Name, Phone (exactly 8 digits), Malfunction.
+- **Saved even when empty in the device database:** Clinic, Room, Name, Manufacturer, Model, Serial, Supplier.
+- Missing a required one → "Not saved — please fill: …", form kept, nothing written.
+
+### Same request: device identity now includes Name, Manufacturer, Model
+- Key = Region + Clinic + Room + **Name + Manufacturer + Model** + Serial + Malfunction (any reporter),
+  still blocked until the region tab's col AF says `Fixed`.
+- Reason: with Serial now optional, two different devices in the same room with no serial and the same
+  malfunction would have looked identical. With a Serial present nothing changes.
+
+Tests updated (`tests/submit.test.js`: empty device fields saved; no-serial devices told apart); all 3 test files pass.
+
+---
+
 ## Still open
 - **Publish the speed fix** (production @4 → new version), then verify.
 - dneqpwhtsp-search submission guards on hold: owner checking region tab col AF = 'Fixed'.
