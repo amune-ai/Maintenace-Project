@@ -5,31 +5,6 @@ let folderID = "14ojLRUqZUbIQ9up3Il0QLMbJs9xA2L7t"; //https://drive.google.com/d
 const DATACACHE_SHEET = 'DataCache';
 const TIMESTAMP_SHEET = 'CacheTimestamp';
 
-const TARGET_SHEET_MAP_TECH = {
-  'capital':                'CapitalSubmited',
-  'hawally':                'HawallySubmited',
-  'farwaniya':              'FarwaniyaSubmited',
-  'jahra':                  'JahraSubmited',
-  'ahmadi':                 'AhmadiSubmited',
-  'mubarak alkabeer':       'MubarakAlKabeerSubmited',
-  'adan center':            'AdanCenterSubmited',
-  'amiri center':           'AmiriCenterSubmited',
-  'bneid al gar':            'BneidALGarSubmited',
-  'farwaniya center':       'FarwaniyaCenterSubmited',
-  'jaber center':           'JaberCenterSubmited',
-  'jahra center':           'JahraCenterSubmited',
-  'nasser al saeed':         'NasserAlSaeedSubmited',
-  'new jahra dental center':'NewJahraDentalCenterSubmited',
-  'specialized center':     'SpecializedCenterSubmited',
-  'ahmadi program':         'AhmadiProgramSubmited',
-  'capital program':        'CapitalProgramSubmited',
-  'hawally program':        'HawallyProgramSubmited',
-  'farwaniya program':      'FarwaniyaProgramSubmited',
-  'jahra program':          'JahraProgramSubmited',
-  'Mubarak AL Kabeer Program':'MubarakALKabeerProgramSubmited',
-  'al sabah hospital':       'ALSabahHospitalSubmited'
-};
-
 const TARGET_TO_SOURCE_MAP = {
   'CapitalSubmited':              'Capital',
   'HawallySubmited':              'Hawally',
@@ -572,8 +547,11 @@ function getAllTableData(governate, center, currentAdminName) {
 
 // ─── Helper: get target sheet name ───────────────────────────────────────────
 function getTargetSheetNameByRegion(region) {
-  const key = (region || '').toString().trim().toLowerCase();
-  return TARGET_SHEET_MAP_TECH[key] || 'CapitalSubmited';
+  // Spaces and capitals don't matter: "Mubarak AL Kabeer Program" = "Mubarak ALKabeer Program"
+  const plain = v => text_(v).replace(/\s+/g, '').toLowerCase();
+  const target = Object.keys(TARGET_TO_SOURCE_MAP).find(t => plain(TARGET_TO_SOURCE_MAP[t]) === plain(region));
+  if (!target) throw new Error('Not saved. Unknown region: "' + text_(region) + '".');
+  return target;
 }
 
 function getSheetNameByGovernate(governate) {
@@ -604,100 +582,126 @@ function getSheetNameByGovernate(governate) {
   return sheetMap[governate] || 'Capital';
 }
 
-// ─── Submit Data (Fixed / Not Fixed from Table 1) ─────────────────────────────
-function submitData(rows, governate, tlName) {
-  const targetSheetName = getTargetSheetNameByRegion(rows[0][2]);
-  const targetSheet = ss.getSheetByName(targetSheetName);
-
-  rows.forEach(row => {
-    const code       = row[13];
-    const fixedNotes = row[row.length - 1]; // client always appends the reason/notes text last
-    const timestamp  = new Date();
-
-    const targetData = targetSheet.getDataRange().getValues();
-    let rowIndex = -1;
-
-    for (let i = 2; i < targetData.length; i++) {   // start from row 3
-      if (targetData[i][3] === code || targetData[i][29] === code) { // idx29 = AD, 2nd-round tickets only have their code there
-        rowIndex = i + 1;
-        break;
-      }
-    }
-
-    if (rowIndex > 0) {
-      targetSheet.getRange(rowIndex, 18, 1, 1).setValue(row[14]);
-
-      if (row[14] === 'Fixed') {
-        let pdfUrl = '';
-
-        try {
-          pdfUrl = generatePdf(row, timestamp, fixedNotes);        // ← now directly string
-          console.log('PDF successfully created: ' + pdfUrl);
-        } catch(e) {
-          Logger.log('PDF generation failed for code ' + code + ': ' + e.message);
-          pdfUrl = 'PDF Error: ' + e.message.substring(0, 50); // so we know the error
-        }
-
-        targetSheet.getRange(rowIndex, 17, 1, 1).setValue(code);
-        targetSheet.getRange(rowIndex, 18, 1, 1).setValue('Fixed');
-        targetSheet.getRange(rowIndex, 22, 1, 1).setValue(fixedNotes);
-        targetSheet.getRange(rowIndex, 23, 1, 1).setValue(timestamp);
-        targetSheet.getRange(rowIndex, 29, 1, 1).setValue(pdfUrl);
-
-      } else {
-        // Not Fixed
-        targetSheet.getRange(rowIndex, 17, 1, 1).setValue(code);
-        targetSheet.getRange(rowIndex, 18, 1, 1).setValue('Not Fixed');
-        targetSheet.getRange(rowIndex, 20, 1, 1).setValue(timestamp);
-        targetSheet.getRange(rowIndex, 21, 1, 1).setValue(row[row.length - 1]);
-        targetSheet.getRange(rowIndex, 29, 1, 1).setValue(''); // empty
-      }
-    }
-  });
-
-  rebuildDataCachePartial(targetSheetName);
-  return "Success";
+// ─── Save guards ──────────────────────────────────────────────────────────────
+function text_(v) {
+  return String(v === null || v === undefined ? '' : v).trim();
 }
 
-// ─── Submit Data 2 (Fixed dari Table 3) ──────────────────────────────────────
-function submitData2(rows, governate, tlName) {
-  const targetSheetName = getTargetSheetNameByRegion(rows[0][2]);
-  const targetSheet = ss.getSheetByName(targetSheetName);
+// Stops the save when a required detail is empty; the page shows this message.
+function requireFilled_(details) {
+  const missing = Object.keys(details).filter(name => !details[name]);
+  if (missing.length) throw new Error('Not saved. Please fill in: ' + missing.join(', ') + '.');
+}
 
-  rows.forEach(row => {
-    const code      = row[13];
-    const timestamp = new Date();
+// One save at a time. SLOW work (PDF, cache rebuild) stays outside.
+function withLock_(fn) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new Error('The system is busy. Nothing was saved, please try again in a moment.');
+  try { return fn(); } finally { SpreadsheetApp.flush(); lock.releaseLock(); }
+}
 
-    const targetData = targetSheet.getDataRange().getValues();
-    let rowIndex = -1;
-    for (let i = 1; i < targetData.length; i++) {
-      if (targetData[i][16] === code || targetData[i][29] === code) { rowIndex = i + 1; break; } // idx29 = AD, 2nd-round tickets only have their code there
-    }
+// Sheet row of a ticket: the code is in codeCol, or in AD for a 2nd round. {rowNum, values} or null.
+function findTicket_(sheet, code, codeCol) {
+  const data = sheet.getDataRange().getValues();
+  const i = data.findIndex((r, n) => n > 0 && (text_(r[codeCol]) === code || text_(r[29]) === code));
+  return i === -1 ? null : { rowNum: i + 1, values: data[i] };
+}
 
-    if (rowIndex > 0) {
+// Makes the PDF for a ticket just saved as Fixed and puts its link in AC.
+function savePdf_(targetSheet, row, timestamp, notes) {
+  const code = text_(row[13]);
+  let pdfUrl;
+  try {
+    pdfUrl = generatePdf(row, timestamp, notes);
+  } catch(e) {
+    Logger.log('PDF generation failed for code ' + code + ': ' + e.message);
+    pdfUrl = 'PDF Error: ' + e.message.substring(0, 50); // so we know the error
+  }
+  withLock_(() => {
+    // found again: rows can move, or the ticket can be sent back, while the PDF is being made
+    const ticket = findTicket_(targetSheet, code, 16);
+    if (ticket && text_(ticket.values[17]) === 'Fixed') targetSheet.getRange(ticket.rowNum, 29).setValue(pdfUrl);
+  });
+}
 
-      // Generate PDF for Fixed from Table 3 (template 2)
-      let pdfUrl = '';
+// ─── Submit Data (Fixed / Not Fixed from Table 1) ─────────────────────────────
+// Returns 'Success', or 'DUPLICATE' when the ticket already has an answer (the first answer stays
+// until the team leader sends the ticket back). Anything not saved is an error.
+function submitData(rows, governate, tlName) {
+  const row       = rows[0]; // the page sends one ticket at a time
+  const code      = text_(row[13]);
+  const status    = text_(row[14]);
+  const notes     = row[row.length - 1]; // client always appends the reason/notes text last
+  const timestamp = new Date();
 
-      try {
-        pdfUrl = generatePdf(row, timestamp, row[row.length - 1]); // client always appends the notes text last
-        console.log('PDF created successfully: ' + pdfUrl);
-      } catch(e) {
-        Logger.log('PDF generation failed for code ' + code + ': ' + e.message);
-        pdfUrl = 'PDF Error: ' + e.message.substring(0, 50); // o we know the error
-      }
-
-      targetSheet.getRange(rowIndex, 18, 1, 1).setValue('Fixed');
-      targetSheet.getRange(rowIndex, 20, 1, 1).setValue(row[21]);
-      targetSheet.getRange(rowIndex, 21, 1, 1).setValue(row[22]);
-      targetSheet.getRange(rowIndex, 22, 1, 1).setValue(row[row.length - 1]);
-      targetSheet.getRange(rowIndex, 23, 1, 1).setValue(timestamp);
-      targetSheet.getRange(rowIndex, 29, 1, 1).setValue(pdfUrl);
-    }
+  requireFilled_({
+    'Ticket code': code,
+    'Fixed or Not Fixed': status === 'Fixed' || status === 'Not Fixed',
+    'Reason': status !== 'Not Fixed' || text_(notes)
   });
 
+  const targetSheetName = getTargetSheetNameByRegion(row[2]);
+  const targetSheet = ss.getSheetByName(targetSheetName);
+
+  const result = withLock_(() => {
+    const ticket = findTicket_(targetSheet, code, 3);
+    if (!ticket) throw new Error('Not saved. Ticket ' + code + ' was not found in ' + targetSheetName + '.');
+    const answered = text_(ticket.values[17]);
+    if (answered === 'Fixed' || answered === 'Not Fixed') return 'DUPLICATE';
+
+    const set = (col, value) => targetSheet.getRange(ticket.rowNum, col).setValue(value);
+    set(17, code);
+    set(18, status);
+    if (status === 'Fixed') {
+      set(22, notes);
+      set(23, timestamp);
+    } else {
+      set(20, timestamp);
+      set(21, notes);
+    }
+    set(29, ''); // PDF link, filled by savePdf_
+    return 'Success';
+  });
+  if (result === 'DUPLICATE') return result;
+
+  if (status === 'Fixed') savePdf_(targetSheet, row, timestamp, notes);
   rebuildDataCachePartial(targetSheetName);
-  return "Success"; // send back to client
+  return result;
+}
+
+// ─── Submit Data 2 (Not Fixed → Fixed, from Table 3) ──────────────────────────
+function submitData2(rows, governate, tlName) {
+  const row       = rows[0]; // the page sends one ticket at a time
+  const code      = text_(row[13]);
+  const notes     = row[row.length - 1]; // client always appends the notes text last
+  const timestamp = new Date();
+
+  requireFilled_({ 'Ticket code': code });
+
+  const targetSheetName = getTargetSheetNameByRegion(row[2]);
+  const targetSheet = ss.getSheetByName(targetSheetName);
+
+  const result = withLock_(() => {
+    const ticket = findTicket_(targetSheet, code, 16);
+    if (!ticket) throw new Error('Not saved. Ticket ' + code + ' was not found in ' + targetSheetName + '.');
+    const answered = text_(ticket.values[17]);
+    if (answered === 'Fixed') return 'DUPLICATE';
+    if (answered !== 'Not Fixed') throw new Error('Not saved. Ticket ' + code + ' has changed since this page was opened. Please refresh the page.');
+
+    const set = (col, value) => targetSheet.getRange(ticket.rowNum, col).setValue(value);
+    set(18, 'Fixed');
+    set(20, row[21]);
+    set(21, row[22]);
+    set(22, notes);
+    set(23, timestamp);
+    set(29, ''); // PDF link, filled by savePdf_
+    return 'Success';
+  });
+  if (result === 'DUPLICATE') return result;
+
+  savePdf_(targetSheet, row, timestamp, notes);
+  rebuildDataCachePartial(targetSheetName);
+  return result;
 }
 
 // ─── Get reasons ──────────────────────────────────────────────────────────────

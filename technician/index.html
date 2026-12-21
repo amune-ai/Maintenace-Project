@@ -366,6 +366,21 @@
       $('#dataTableTML').html(rows.join(''));
     }
 
+    // ── After a save ──────────────────────────────────────────────────────────
+    function showSaved(result, governate, center) {
+      const reload = () => loadAllTables(governate, center);
+      if (result === 'DUPLICATE') { // reload after it closes, or "Loading data..." would hide it
+        return Swal.fire('Already saved ✓', 'This ticket already has an answer. Nothing was saved twice.', 'success').then(reload);
+      }
+      Swal.fire({ title: 'Success', text: 'Data sent', icon: 'success', timer: 1500, showConfirmButton: false });
+      reload();
+    }
+
+    function showNotSaved(err, $box) {
+      $box.prop('checked', false); // so it can be ticked again
+      Swal.fire('Error', err.message || String(err), 'error');
+    }
+
     // ── Checkbox handlers Table 1 ─────────────────────────────────────────────
     function attachCheckboxHandlers(governate, center) {
       $('.fixed, .not-fixed').off('change').on('change', function() {
@@ -404,11 +419,8 @@
             let submissionData = [...rowData, result.value];
             Swal.fire({ title: 'Submitting...', didOpen: () => Swal.showLoading() });
             google.script.run
-              .withSuccessHandler(() => {
-                Swal.fire({ title: 'Success', text: 'Data sent', icon: 'success', timer: 1500, showConfirmButton: false });
-                loadAllTables(governate, center);
-              })
-              .withFailureHandler(err => Swal.fire('Error', 'Submission failed: ' + err, 'error'))
+              .withSuccessHandler(result => showSaved(result, governate, center))
+              .withFailureHandler(err => showNotSaved(err, $this))
               .submitData([submissionData], governate, currentAdminName);
           });
 
@@ -427,11 +439,8 @@
             submissionData[21] = result.value || '';
             Swal.fire({ title: 'Submitting & Generating PDF...', didOpen: () => Swal.showLoading() });
             google.script.run
-              .withSuccessHandler(() => {
-                Swal.fire({ title: 'Success', text: 'Data sent', icon: 'success', timer: 1500, showConfirmButton: false });
-                loadAllTables(governate, center);
-              })
-              .withFailureHandler(err => Swal.fire('Error', 'Submission failed: ' + err, 'error'))
+              .withSuccessHandler(result => showSaved(result, governate, center))
+              .withFailureHandler(err => showNotSaved(err, $this))
               .submitData([submissionData], governate, currentAdminName);
           });
         }
@@ -462,11 +471,8 @@
           submissionData.push(result.value || '');
           Swal.fire({ title: 'Submitting & Generating PDF...', didOpen: () => Swal.showLoading() });
           google.script.run
-            .withSuccessHandler(() => {
-              Swal.fire({ title: 'Success', text: 'Data sent', icon: 'success', timer: 1500, showConfirmButton: false });
-              loadAllTables(governate, center);
-            })
-            .withFailureHandler(err => Swal.fire('Error', 'Submission failed: ' + err, 'error'))
+            .withSuccessHandler(result => showSaved(result, governate, center))
+            .withFailureHandler(err => showNotSaved(err, $this))
             .submitData2([submissionData], governate, currentAdminName);
         });
       });

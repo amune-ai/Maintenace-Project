@@ -315,45 +315,76 @@ function getAllTableData(governate, center) {
   return { table1, table2 };
 }
 
+// ─── Save guards ──────────────────────────────────────────────────────────────
+function text_(v) {
+  return String(v === null || v === undefined ? '' : v).trim();
+}
+
+// Stops the save when a required detail is empty; the page shows this message.
+function requireFilled_(details) {
+  const missing = Object.keys(details).filter(name => !details[name]);
+  if (missing.length) throw new Error('Not saved. Please fill in: ' + missing.join(', ') + '.');
+}
+
+// One save at a time. SLOW work (PDF, cache rebuild) stays outside.
+function withLock_(fn) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new Error('The system is busy. Nothing was saved, please try again in a moment.');
+  try { return fn(); } finally { SpreadsheetApp.flush(); lock.releaseLock(); }
+}
+
+// Sheet row of a ticket: the code is in codeCol, or in AD for a 2nd round. {rowNum, values} or null.
+function findTicket_(sheet, code, codeCol) {
+  const data = sheet.getDataRange().getValues();
+  const i = data.findIndex((r, n) => n > 0 && (text_(r[codeCol]) === code || text_(r[29]) === code));
+  return i === -1 ? null : { rowNum: i + 1, values: data[i] };
+}
+
 // ─── Submit ───────────────────────────────────────────────────────────────────
+// Returns 'Success', or 'DUPLICATE' when this review is already saved (the first answer stays).
+// Anything not saved is an error.
 function submitData(rows, governate, tlName) {
+  const row       = rows[0]; // the page sends one ticket at a time
+  const code      = text_(row[13]);
+  const status    = text_(row[14]);
+  const timestamp = new Date();
+
+  requireFilled_({
+    'Ticket code': code,
+    'Fixed or Not Fixed': status === 'Fixed' || status === 'Not Fixed',
+    'Team leader name': text_(tlName)
+  });
+
   const targetSheetName = getTargetSheetName(governate);
-  const sourceSheetName = getSheetNameByGovernate(governate);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const targetSheet = ss.getSheetByName(targetSheetName);
-  const sourceSheet = ss.getSheetByName(sourceSheetName);
+  const sourceSheet = ss.getSheetByName(TARGET_TO_SOURCE_MAP[targetSheetName]);
 
-  rows.forEach(row => {
-    const code      = row[13];
-    const timestamp = new Date();
+  const result = withLock_(() => {
+    const ticket = findTicket_(targetSheet, code, 12); // a prior Not-Fixed round wipes M, then AD has the code
+    if (!ticket) throw new Error('Not saved. Ticket ' + code + ' was not found in ' + targetSheetName + '.');
 
-    const targetData = targetSheet.getDataRange().getValues();
-    let rowIndex = -1;
-    for (let i = 1; i < targetData.length; i++) {
-      if (targetData[i][12] === code || targetData[i][29] === code) { rowIndex = i + 1; break; } // idx29 = AD, a prior Not-Fixed round wipes M so later rounds must fall back to matching AD
-    }
+    const reviewedFixed = text_(ticket.values[1]) === 'Fixed';
+    const sentBack = text_(ticket.values[31]) === 'Not Fixed' && !text_(ticket.values[17]); // technician hasn't answered round 2 yet
+    if (reviewedFixed || sentBack) return 'DUPLICATE';
 
-    if (rowIndex > 0) {
-      if (row[14] === 'Not Fixed') {
-        // Sent back for a second round: wipe the working columns and mark
-        // it as a re-submission rather than recording a normal TL review.
-        targetSheet.getRange(rowIndex, 4, 1, 21).clearContent(); // D:X
-        targetSheet.getRange(rowIndex, 29, 1, 1).clearContent(); // AC — old PDF link
-        targetSheet.getRange(rowIndex, 30, 1, 1).setValue(code);          // AD
-        targetSheet.getRange(rowIndex, 31, 1, 1).setValue(row[11] || ''); // AE — Rejected Company (Supplier)
-        targetSheet.getRange(rowIndex, 32, 1, 1).setValue('Not Fixed');   // AF
-        targetSheet.getRange(rowIndex, 33, 1, 1).setValue(timestamp);     // AG
-        targetSheet.getRange(rowIndex, 34, 1, 1).setValue(tlName);        // AH
-        targetSheet.getRange(rowIndex, 35, 1, 1).setValue('2nd time');    // AI
-      } else {
-        targetSheet.getRange(rowIndex, 1, 1, 1).setValue(code);
-        targetSheet.getRange(rowIndex, 2, 1, 1).setValue(row[14]);
-        targetSheet.getRange(rowIndex, 3, 1, 1).setValue(timestamp);
-        targetSheet.getRange(rowIndex, 24, 1, 1).setValue(tlName);
-      }
+    const set = (col, value) => targetSheet.getRange(ticket.rowNum, col).setValue(value);
+    if (status === 'Not Fixed') {
+      // Sent back for a second round: wipe the working columns and mark
+      // it as a re-submission rather than recording a normal TL review.
+      targetSheet.getRange(ticket.rowNum, 4, 1, 21).clearContent(); // D:X
+      targetSheet.getRange(ticket.rowNum, 29, 1, 1).clearContent(); // AC — old PDF link
+      set(30, code);          // AD
+      set(31, row[11] || ''); // AE — Rejected Company (Supplier)
+      set(32, 'Not Fixed');   // AF
+      set(33, timestamp);     // AG
+      set(34, tlName);        // AH
+      set(35, '2nd time');    // AI
     } else {
-      // rowIndex -1 not valid for setRange, skip or append
-      Logger.log('Row not found for code: ' + code);
+      set(1, code);
+      set(2, status);
+      set(3, timestamp);
+      set(24, tlName);
     }
 
     // Update source sheet col L
@@ -364,66 +395,20 @@ function submitData(rows, governate, tlName) {
         break;
       }
     }
+    return 'Success';
   });
 
-  rebuildDataCachePartial(targetSheetName);
+  if (result === 'Success') rebuildDataCachePartial(targetSheetName);
+  return result;
 }
 
 // ─── Helper functions ─────────────────────────────────────────────────────────
-function getSheetNameByGovernate(governate) {
-  const sheetMap = {
-    'Capital': 'Capital',
-    'Hawally': 'Hawally',
-    'Farwaniya': 'Farwaniya',
-    'Jahra': 'Jahra',
-    'Ahmadi': 'Ahmadi',
-    'Mubarak Alkabeer': 'MubarakAlKabeer',
-    'Adan Center': 'AdanCenter',
-    'Amiri Center': 'AmiriCenter',
-    'Bneid AL Gar': 'BneidALGar',
-    'Farwaniya Center': 'FarwaniyaCenter',
-    'Jaber Center': 'JaberCenter',
-    'Jahra Center': 'JahraCenter',
-    'Nasser Al Saeed': 'NasserAlSaeed',
-    'New Jahra Dental Center': 'NewJahraDentalCenter',
-    'Specialized Center': 'SpecializedCenter',
-    'Ahmadi Program': 'AhmadiProgram',
-    'Capital Program': 'CapitalProgram',
-    'Hawally Program': 'HawallyProgram',
-    'Farwaniya Program': 'FarwaniyaProgram',
-    'Jahra Program': 'JahraProgram',
-    'Mubarak ALKabeer Program': 'MubarakALKabeerProgram',
-    'AL Sabah Hospital': 'ALSabahHospital'
-  };
-  return sheetMap[governate] || 'Capital';
-}
-
 function getTargetSheetName(governate) {
-  const targetSheetMap = {
-    'Capital': 'CapitalSubmited',
-    'Hawally': 'HawallySubmited',
-    'Farwaniya': 'FarwaniyaSubmited',
-    'Jahra': 'JahraSubmited',
-    'Ahmadi': 'AhmadiSubmited',
-    'Mubarak Alkabeer': 'MubarakAlKabeerSubmited',
-    'Adan Center': 'AdanCenterSubmited',
-    'Amiri Center': 'AmiriCenterSubmited',
-    'Bneid AL Gar': 'BneidALGarSubmited',
-    'Farwaniya Center': 'FarwaniyaCenterSubmited',
-    'Jaber Center': 'JaberCenterSubmited',
-    'Jahra Center': 'JahraCenterSubmited',
-    'Nasser Al Saeed': 'NasserAlSaeedSubmited',
-    'New Jahra Dental Center': 'NewJahraDentalCenterSubmited',
-    'Specialized Center': 'SpecializedCenterSubmited',
-    'Ahmadi Program': 'AhmadiProgramSubmited',
-    'Capital Program': 'CapitalProgramSubmited',
-    'Hawally Program': 'HawallyProgramSubmited',
-    'Farwaniya Program': 'FarwaniyaProgramSubmited',
-    'Jahra Program': 'JahraProgramSubmited',
-    'Mubarak ALKabeer Program': 'MubarakALKabeerProgramSubmited',
-    'AL Sabah Hospital': 'ALSabahHospitalSubmited'
-  };
-  return targetSheetMap[governate] || 'CapitalSubmited';
+  // Spaces and capitals don't matter: "Mubarak AL Kabeer Program" = "Mubarak ALKabeer Program"
+  const plain = v => text_(v).replace(/\s+/g, '').toLowerCase();
+  const target = Object.keys(TARGET_TO_SOURCE_MAP).find(t => plain(TARGET_TO_SOURCE_MAP[t]) === plain(governate));
+  if (!target) throw new Error('Not saved. Unknown region: "' + text_(governate) + '".');
+  return target;
 }
 
 // ─── Notification (use CacheTimestamp) ─────────────────────────────────────

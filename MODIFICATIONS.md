@@ -73,3 +73,17 @@ should land in all 6 apps at once, not incrementally); archiving old
 closed rows out of `DataCache` (needs a retention policy — the
 Teamleader Review table intentionally shows all Fixed/Not-Fixed rows,
 including already-reviewed ones, as a history view).
+
+---
+
+## technician, team-leader: no more "Success" without a save — 2026-12-21
+- **Bug:** "Mubarak AL Kabeer Program" tickets were looked up in `CapitalSubmited` (technician: always; team-leader:
+  when the region is spelled "AL Kabeer"). The ticket wasn't there, nothing was saved, and the page still said Success.
+- Region names now match ignoring spaces and capitals. An unknown region is an error (it used to fall back to Capital).
+- Ticket not found: clear error instead of Success.
+- Save guards (owner's rules): one save at a time; the first answer stays ("Already saved", no second PDF) until the team
+  leader sends the ticket back; required = code, Fixed/Not Fixed, reason when Not Fixed (technician), team leader's name.
+- The PDF is made after the answer is saved, so a slow PDF no longer blocks other saves.
+- Tests: `node technician/tests/submit.test.js`, `node team-leader/tests/submit.test.js`.
+- [x] technician  [x] team-leader
+- Still open: these pages don't check the sign-in again on the server when saving.
