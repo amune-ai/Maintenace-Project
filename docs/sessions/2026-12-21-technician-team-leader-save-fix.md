@@ -11,7 +11,7 @@ Summary of the session, not a transcript.
   - **Required:** ticket code and Fixed / Not Fixed; a reason for Not Fixed (technician); the team
     leader's name (team-leader). Fixed notes stay optional.
 
-## Changed (commit a8b0a8f and later)
+## Changed (commit c86de63)
 - Region names match ignoring spaces and capitals, from `TARGET_TO_SOURCE_MAP`. Before:
   - technician: "Mubarak AL Kabeer Program" was never found (lower-case lookup) → `CapitalSubmited` →
     ticket not found → nothing saved, page said Success.
